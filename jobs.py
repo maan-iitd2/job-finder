@@ -8,10 +8,11 @@ Claude scores the shortlist afterwards (see DAILY_PROMPT.md).
 Company coverage grows by itself: every company job board (Ashby, Greenhouse, Lever, Workable, Gem, Rippling, Recruitee,
 Breezy, Pinpoint, SmartRecruiters, Teamtailor, Personio, BambooHR, Keka) found via web search is saved
 in jobs.db (table boards) and polled daily from then on. YC's full hiring list is refreshed daily too, and open GitHub
-lists of ~32,000 company boards are imported weekly and polled on a weekly rotation (daily once a board ever matches).
+lists of ~32,000 company boards are imported weekly; 400 of them are polled per run as exploration, and a board that ever
+matches is polled daily from then on (so coverage of useful boards grows by itself).
 X posts come from Weir's API (env WEIR_API_KEY), spending its free 5,000 credits/month evenly (table weir).
 """
-import collections, csv, html, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.request, urllib.parse
+import collections, csv, html, json, os, re, sqlite3, sys, time, urllib.error, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -45,7 +46,9 @@ BOARD_LISTS = ["https://raw.githubusercontent.com/storesignalhq/ats-job-boards/H
                "https://raw.githubusercontent.com/gilmetdinov/ats-job-boards/HEAD/data/all.csv"]      # 700 largest
 BIG_BOARD = 300
 LIST_EVERY_DAYS = 7     # boards from lists are re-checked weekly...
-MAX_POLLS = 6000        # ...and at most this many boards are polled per run (hot boards and the never-polled go first)
+MAX_POLLS = 400         # ...and at most this many boards per run. Measured Dec 2026: ~1 board in 90 ever has a matching job, and 6000 take
+                        # 25+ min. Boards that ever matched (hits>0) and search-found ones go first, so the useful set polls daily and
+                        # the rest is explored 400 a day (raise MAX_POLLS to explore faster).
 NOT_SLUG = {"embed", "jobs", "api", "www", "app", "help", "support", "status", "blog"}  # site pages, not companies
 YC_MAX_TEAM = 30      # YC companies up to this size get their jobs page checked
 YC_EVERY_DAYS = 3     # each YC company is re-checked every N days (spreads ~1000 pages over the week)
@@ -103,45 +106,15 @@ def job(source, company, title, url, location, text, remote=None, posted=None, p
                 text=strip_html(s(text))[:4000], remote=remote, posted=to_date(posted), poster=s(poster))
 
 
-WAIT_BUDGET = [480]  # seconds of rate-limit waiting allowed per run; after that, failing searches are skipped
-
-
-def reach(*args, tries=3):
-    """Run an Agent-Reach command, return its items (public, no login). Paced: the free search backend pauses on bursts.
-    ponytail: Windows Application Control blocked agent-reach on 25 Nov 2026 (WinError 4551); nothing calls it now
-    except web()'s fallback, and a blocked binary returns [] at once instead of burning the wait budget."""
-    for _ in range(tries):
-        time.sleep(8)
-        try:
-            d = json.loads(subprocess.run(["agent-reach", *args], capture_output=True, text=True,
-                                          encoding="utf-8", timeout=120).stdout)
-        except OSError as e:
-            print("warn agent-reach unavailable:", str(e)[:80])
-            return []
-        except Exception as e:
-            d = {"error": {"code": str(e)[:60]}}
-        if d.get("ok"):
-            return d.get("items", [])
-        if (d.get("error") or {}).get("code") == "BAD_INPUT":
-            break
-        wait = min(max([a.get("retry_after_seconds") or 0 for a in d.get("meta", {}).get("attempts", [])] or [0]) or 60, 180) + 5
-        if wait > WAIT_BUDGET[0]:
-            break
-        WAIT_BUDGET[0] -= wait
-        time.sleep(wait)
-    print("warn agent-reach", args[:3], (d.get("error") or {}).get("code"))
-    return []
-
-
 def web(query, n=40, timelimit=None):
-    """Keyless metasearch (ddgs rotates Bing/Brave/DDG/Google/...): [{title, href, body}]. Falls back to Agent-Reach/Exa."""
+    """Keyless metasearch (ddgs rotates Bing/Brave/DDG/Google/...): [{title, href, body}]. """
     try:
         from ddgs import DDGS  # pip install ddgs
         time.sleep(2)
         return [dict(title=r.get("title"), url=r.get("href"), text=r.get("body")) for r in DDGS().text(query, max_results=n, timelimit=timelimit)]
     except Exception as e:
         print("warn ddgs", query[:50], str(e)[:80])
-        return [] if timelimit else reach("web", "search", query, "--limit", str(n))
+        return []
 
 
 def linkedin_jobs(keywords, html_page=None):
@@ -185,7 +158,7 @@ def daily_credits(usage, today):
     return left // max((reset - today).days, 1)
 
 
-def x_posts(db, call=None, today=None, budget=None, roles=X_ROLES, template=X_TEMPLATE, days=7, profile="me", resume=True):
+def x_posts(db, call=None, today=None, budget=None, roles=X_ROLES, template=X_TEMPLATE, days=7, resume=True):
     """Hiring posts on X within today's share of Weir's free credits (1 per search + 1 per post returned),
     or within `budget` credits if given (capped by what's left). Round-robin over `roles` one page at a time, so every
     role gets its newest page before any role gets a second. sinceId per query (table weir): no post is paid for twice."""
@@ -205,7 +178,6 @@ def x_posts(db, call=None, today=None, budget=None, roles=X_ROLES, template=X_TE
         return []
     db.execute("create table if not exists weir(query text primary key, since_id text)")
     since = dict(db.execute("select query, since_id from weir")) if resume else {}  # resume=False: re-pull the whole window
-    db.execute("create table if not exists x_corpus(url text primary key, profile text, query text, poster text, posted text, text text, spam int, fetched text, label int)")  # label: 1 useful / 0 not, filled by hand later (training data)
     bodies = {}
     for role in roles:
         q = template.format(role)
@@ -245,8 +217,6 @@ def x_posts(db, call=None, today=None, budget=None, roles=X_ROLES, template=X_TE
                 a = p.get("author") or {}
                 out.append(job("x", a.get("name"), (p.get("text") or "")[:120], p.get("url"), "", p.get("text"), None,
                                p.get("createdAt"), f"{a.get('name', '')} @{a.get('username', '')}"))
-                db.execute("insert or ignore into x_corpus values(?,?,?,?,?,?,?,?,NULL)",
-                           (p.get("url"), profile, q, out[-1]["poster"], out[-1]["posted"], p.get("text"), int(is_spam(out[-1])), str(date.today())))
                 newest[q] = max(newest.get(q, 0), int(p["id"]))
             cursor = (r.get("meta") or {}).get("nextCursor")
             if posts and cursor:
@@ -511,7 +481,7 @@ def poll_order(rows, today, cap):
     nth = collections.Counter()
     def key(r):
         nth[r[0]] += 1
-        return (not r[4], r[3] == "list", r[2] is not None, r[2] or "", nth[r[0]])
+        return (not r[4], r[3] == "list" or r[0] == "yc", r[2] is not None, r[2] or "", nth[r[0]])
     return [(a, s) for a, s, *_ in sorted(due, key=key)[:cap]]
 
 
@@ -599,7 +569,7 @@ def fetch_all(db):
         for it in web(q):
             add(src, "", (it.get("title") or "").split(" | ")[0], it.get("url"), "", it.get("text"))
     week_ago = str(date.today() - timedelta(days=7))
-    # ponytail: POST_QUERIES used Agent-Reach (blocked since 25 Nov 2026); now ddgs, past week only, so no poster
+    # ponytail: ddgs, past week only, so no poster
     # headline: keep()'s FIRST_PERSON_HIRING check and Claude's read-through carry the founder check.
     for q in FRESH_POST_QUERIES + POST_QUERIES:
         for it in web("site:linkedin.com/posts " + q, timelimit="w"):
@@ -928,13 +898,6 @@ def _test():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # job titles carry emoji; the console is cp1252
-    if not os.environ.get("WEIR_API_KEY") and os.name == "nt":  # setx saves to the registry; apps started earlier lack it
-        import winreg
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
-                os.environ["WEIR_API_KEY"] = winreg.QueryValueEx(k, "WEIR_API_KEY")[0]
-        except OSError:
-            pass
     if sys.argv[1:2] == ["search"]:  # referral lookups from DAILY_PROMPT.md: python jobs.py search "<query>"
         for r in web(sys.argv[2], n=15):
             print(f"{r['title']}\n  {r['url']}\n  {(r['text'] or '')[:200]}\n")

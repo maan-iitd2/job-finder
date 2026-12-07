@@ -56,8 +56,9 @@ her country — and confirm `jobs.keep(...)` is True, False, False. Fix `config.
 you set (roles, level, where, skills) and ask once if anything is off.
 
 ## 7. First run
-`python jobs.py` (run it in the background). The first run takes 10–25 minutes: it imports ~30,000 company job boards and
-polls them. Later runs are much faster. It writes `shortlist.json` and `jobs.csv`. Mention any `warn` lines.
+`python jobs.py` (run it in the background; expect roughly 5–10 minutes). It imports a list of ~30,000 company job boards but polls
+only 400 per run, plus boards that matched before, so results from company boards build up over the first weeks. It writes
+`shortlist.json` and `jobs.csv`. Mention any `warn` lines.
 - X/Twitter posts are optional and need her own free key from weirapp.io. Don't ask for it in chat: tell her to set it as the
   environment variable `WEIR_API_KEY` herself (Windows: `setx WEIR_API_KEY <key>`, then reopen the terminal). Without it the
   X part is skipped with a warning.
