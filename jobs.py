@@ -8,7 +8,7 @@ Claude scores the shortlist afterwards (see DAILY_PROMPT.md).
 Company coverage grows by itself: every company job board (Ashby, Greenhouse, Lever, Workable, Gem, Rippling, Recruitee,
 Breezy, Pinpoint, SmartRecruiters, Teamtailor, Personio, BambooHR, Keka) found via web search is saved
 in jobs.db (table boards) and polled daily from then on. YC's full hiring list is refreshed daily too, and open GitHub
-lists of ~32,000 company boards are imported weekly; 400 of them are polled per run as exploration, and a board that ever
+lists of ~32,000 company boards are imported weekly; 1000 of them are polled per run as exploration, and a board that ever
 matches is polled daily from then on (so coverage of useful boards grows by itself).
 X posts come from Weir's API (env WEIR_API_KEY), spending its free 5,000 credits/month evenly (table weir).
 """
@@ -46,9 +46,9 @@ BOARD_LISTS = ["https://raw.githubusercontent.com/storesignalhq/ats-job-boards/H
                "https://raw.githubusercontent.com/gilmetdinov/ats-job-boards/HEAD/data/all.csv"]      # 700 largest
 BIG_BOARD = 300
 LIST_EVERY_DAYS = 7     # boards from lists are re-checked weekly...
-MAX_POLLS = 400         # ...and at most this many boards per run. Measured Dec 2026: ~1 board in 90 ever has a matching job, and 6000 take
+MAX_POLLS = 1000        # ...and at most this many boards per run. Measured Dec 2026: ~1 board in 90 ever has a matching job, and 6000 take
                         # 25+ min. Boards that ever matched (hits>0) and search-found ones go first, so the useful set polls daily and
-                        # the rest is explored 400 a day (raise MAX_POLLS to explore faster).
+                        # the rest is explored 1000 a day, a full pass in ~32 days (raise MAX_POLLS to explore faster).
 NOT_SLUG = {"embed", "jobs", "api", "www", "app", "help", "support", "status", "blog"}  # site pages, not companies
 YC_MAX_TEAM = 30      # YC companies up to this size get their jobs page checked
 YC_EVERY_DAYS = 3     # each YC company is re-checked every N days (spreads ~1000 pages over the week)
